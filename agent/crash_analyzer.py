@@ -24,7 +24,9 @@ from agent.base_agent import BaseAgent
 from experiment import evaluator as evaluator_lib
 from experiment import oss_fuzz_checkout
 from experiment.workdir import WorkDirs
+from llm_toolkit import false_crash_reducer
 from llm_toolkit import prompt_builder
+from llm_toolkit import self_improvement_memory
 from llm_toolkit.models import LLM
 from llm_toolkit.prompts import Prompt
 from results import AnalysisResult, CrashResult, Result, RunResult
@@ -167,6 +169,69 @@ class CrashAnalyzer(BaseAgent):
     return self._container_handle_invalid_tool_usage(
         [self.gdb_tool, self.bash_tool], cur_round, response, prompt)
 
+  def _maybe_reduce_false_crash(self, last_result: RunResult,
+                                crash_result: CrashResult) -> bool:
+    """Optional deterministic false-crash pre-pass (FalseCrashReducer).
+
+    Enabled only when ``OFG_FALSE_CRASH_REDUCTION=1``. When a high-confidence
+    driver-induced signature matches, the crash is marked as a false positive
+    and the expensive GDB loop can be skipped. Default behaviour is unchanged.
+    Returns True if the crash was deterministically dismissed.
+    """
+    if os.environ.get('OFG_FALSE_CRASH_REDUCTION') != '1':
+      return False
+    reducer = false_crash_reducer.FalseCrashReducer()
+    reduction = false_crash_reducer.reduce_run_result(last_result, reducer=reducer)
+    if reducer.should_auto_dismiss(reduction):
+      crash_result.true_bug = False
+      crash_result.insight = (
+          f'[FalseCrashReducer:{reduction.rule_id}] {reduction.reason}')
+      logger.info('Deterministic false-crash reduction: %s',
+                  reduction.rule_id,
+                  trial=self.trial)
+      return True
+    return False
+
+  def _maybe_inject_memory(self, prompt: Prompt, benchmark) -> None:
+    """Optional RSI Self-Improvement Memory injection.
+
+    Enabled only when ``OFG_SIM_PATH`` points at a JSON-lines memory store.
+    Relevant prior improvement experiences are prepended to the prompt so the
+    agent reuses what worked and avoids repeating failed approaches.
+    """
+    path = os.environ.get('OFG_SIM_PATH')
+    if not path:
+      return
+    try:
+      memory = self_improvement_memory.SelfImprovementMemory(path=path)
+      query = f'{benchmark.project} {benchmark.function_signature}'
+      experiences = memory.retrieve(query, k=3,
+                                    context_filter={'project': benchmark.project})
+      block = memory.render_context(experiences)
+      if block:
+        prompt.append(block)
+    except (OSError, ValueError) as exc:
+      logger.warning('SIM injection skipped: %s', exc, trial=self.trial)
+
+  def _maybe_record_memory(self, benchmark, crash_result: CrashResult) -> None:
+    """Optional RSI Self-Improvement Memory recording of this trial's outcome."""
+    path = os.environ.get('OFG_SIM_PATH')
+    if not path:
+      return
+    try:
+      memory = self_improvement_memory.SelfImprovementMemory(path=path)
+      memory.record_attempt(
+          modification=f'crash analysis trial {self.trial}',
+          rationale=crash_result.insight or 'no insight',
+          expected_result='identify whether the crash is a true project bug',
+          actual_result=('true bug' if crash_result.true_bug else 'false crash'),
+          outcome='success' if crash_result.true_bug else 'failure',
+          context={'project': benchmark.project,
+                   'function': benchmark.function_signature},
+          tags=['crash', 'triage'])
+    except (OSError, ValueError) as exc:
+      logger.warning('SIM recording skipped: %s', exc, trial=self.trial)
+
   def execute(self, result_history: list[Result]) -> AnalysisResult:
     """Executes the agent based on previous run result."""
     WorkDirs(self.args.work_dirs.base, keep=True)
@@ -174,6 +239,22 @@ class CrashAnalyzer(BaseAgent):
     benchmark = last_result.benchmark
     logger.info('Executing Crash Analyzer', trial=self.trial)
     assert isinstance(last_result, RunResult)
+
+    # Optional deterministic false-crash pre-pass: a high-confidence
+    # driver-induced crash is dismissed without spinning up GDB containers.
+    early_crash_result = CrashResult(benchmark=benchmark,
+                                     trial=last_result.trial,
+                                     work_dirs=last_result.work_dirs,
+                                     author=self,
+                                     chat_history={self.name: ''},
+                                     stacktrace=last_result.run_error)
+    if self._maybe_reduce_false_crash(last_result, early_crash_result):
+      self._maybe_record_memory(benchmark, early_crash_result)
+      return AnalysisResult(
+          author=self,
+          run_result=last_result,
+          crash_result=early_crash_result,
+          chat_history={self.name: early_crash_result.to_dict()})
 
     if not os.path.exists(last_result.artifact_path):
       logger.error('Artifact path %s does not exist',
@@ -232,6 +313,7 @@ class CrashAnalyzer(BaseAgent):
     prompt = self._initial_prompt(result_history)
     prompt.add_problem(self.gdb_tool.tutorial())
     prompt.add_problem(self.bash_tool.tutorial())
+    self._maybe_inject_memory(prompt, benchmark)
     crash_result = CrashResult(benchmark=benchmark,
                                trial=last_result.trial,
                                work_dirs=last_result.work_dirs,
@@ -259,6 +341,7 @@ class CrashAnalyzer(BaseAgent):
       self.gdb_tool.terminate()
       self.bash_tool.terminate()
 
+    self._maybe_record_memory(benchmark, crash_result)
     analysis_result = AnalysisResult(
         author=self,
         run_result=last_result,

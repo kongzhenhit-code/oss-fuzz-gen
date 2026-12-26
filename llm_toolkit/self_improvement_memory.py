@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Self-Improvement Memory (SIM) for recursive fuzz-driver improvement.
+
+Recursive Self-Improvement (RSI) research from Google — Dream-RSI
+(arXiv:2609.14858), Regularized RSI (arXiv:2609.24972) and the CRSI + SIM line
+of work — shows that an agent improves *across* trials only when it carries
+forward a structured memory of *why* it changed something, what it *expected*,
+what *actually* happened, and in what *context* the change was evaluated.
+Without that memory each trial starts cold and repeats the same mistakes.
+
+This module gives oss-fuzz-gen that memory. It records one
+:class:`Experience` per improvement attempt (a driver edit, a triage decision,
+a coverage fix), persists them to a JSON-lines store, and retrieves the most
+relevant prior experiences to inject into the next prompt. The retrieval is a
+transparent, dependency-free token-overlap ranker (regularized so a single
+shared keyword cannot dominate), keeping the loop reproducible and auditable.
+
+Design principles
+-----------------
+* **Structured, not a chat log.** Each experience keeps modification rationale,
+  expected result, actual result and evaluation context as separate fields, so
+  the agent can reason about *outcomes* rather than re-reading prose.
+* **Outcome-aware.** Successes and failures are both retained; a failed attempt
+  with a clear reason is as valuable as a success (it prunes the search space).
+* **Pure and offline.** Standard library only; no model or network needed to
+  store or retrieve. The LLM consumes the rendered context, it does not own it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from dataclasses import asdict, dataclass, field
+from typing import Optional
+
+_TOKEN_RE = re.compile(r'[a-z0-9_]+')
+# Common words that carry no retrieval signal.
+_STOPWORDS = frozenset({
+    'the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with', 'is',
+    'was', 'it', 'this', 'that', 'as', 'at', 'by', 'be', 'not', 'no', 'do',
+    'does', 'did', 'but', 'if', 'then', 'so', 'we', 'our', 'i', 'you', 'they',
+})
+
+
+def _tokens(text: str) -> set[str]:
+  return {t for t in _TOKEN_RE.findall((text or '').lower())
+          if t not in _STOPWORDS and len(t) > 1}
+
+
+@dataclass
+class Experience:
+  """One structured improvement attempt, à la CRSI/SIM."""
+  # What was changed and why.
+  modification: str
+  rationale: str
+  # What the agent predicted vs. what actually happened.
+  expected_result: str
+  actual_result: str
+  # Evaluation context: project, target function, sanitizer, trial, etc.
+  context: dict = field(default_factory=dict)
+  outcome: str = 'unknown'  # success | failure | unknown
+  timestamp: float = field(default_factory=time.time)
+  tags: list[str] = field(default_factory=list)
+
+  def to_dict(self) -> dict:
+    return asdict(self)
+
+  @classmethod
+  def from_dict(cls, data: dict) -> 'Experience':
+    known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+    return cls(**{k: v for k, v in data.items() if k in known})
+
+  def searchable_text(self) -> str:
+    parts = [
+        self.modification, self.rationale, self.expected_result,
+        self.actual_result, ' '.join(self.tags),
+        ' '.join(f'{k} {v}' for k, v in self.context.items()),
+    ]
+    return ' '.join(parts)
+
+
+class SelfImprovementMemory:
+  """A persistent, retrievable store of improvement experiences."""
+
+  def __init__(self, path: Optional[str] = None, max_entries: int = 1000):
+    self._path = path
+    self._max_entries = max_entries
+    self._entries: list[Experience] = []
+    if path and os.path.exists(path):
+      self._load()
+
+  # ----------------------------- persistence ----------------------------
+
+  def _load(self) -> None:
+    with open(self._path, encoding='utf-8') as fh:
+      for line in fh:
+        line = line.strip()
+        if not line:
+          continue
+        try:
+          self._entries.append(Experience.from_dict(json.loads(line)))
+        except (json.JSONDecodeError, TypeError):
+          # Skip corrupt lines rather than failing the whole loop.
+          continue
+    self._entries = self._entries[-self._max_entries:]
+
+  def _flush(self) -> None:
+    if not self._path:
+      return
+    os.makedirs(os.path.dirname(self._path) or '.', exist_ok=True)
+    tmp = self._path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+      for exp in self._entries[-self._max_entries:]:
+        fh.write(json.dumps(exp.to_dict(), ensure_ascii=False) + '\n')
+    os.replace(tmp, self._path)
+
+  # ------------------------------- writing ------------------------------
+
+  def record(self, experience: Experience) -> None:
+    self._entries.append(experience)
+    if len(self._entries) > self._max_entries:
+      self._entries = self._entries[-self._max_entries:]
+    self._flush()
+
+  def record_attempt(self,
+                     modification: str,
+                     rationale: str,
+                     expected_result: str,
+                     actual_result: str,
+                     outcome: str = 'unknown',
+                     context: Optional[dict] = None,
+                     tags: Optional[list[str]] = None) -> Experience:
+    exp = Experience(
+        modification=modification,
+        rationale=rationale,
+        expected_result=expected_result,
+        actual_result=actual_result,
+        outcome=outcome,
+        context=context or {},
+        tags=tags or [],
+    )
+    self.record(exp)
+    return exp
+
+  # ------------------------------ retrieval -----------------------------
+
+  def _score(self, query_tokens: set[str], exp: Experience) -> float:
+    if not query_tokens:
+      return 0.0
+    exp_tokens = _tokens(exp.searchable_text())
+    if not exp_tokens:
+      return 0.0
+    overlap = query_tokens & exp_tokens
+    if not overlap:
+      return 0.0
+    # Regularized overlap (RRSI-style): normalise by the geometric mean of the
+    # two token-set sizes so a long experience cannot win by sheer volume, and
+    # a single shared keyword cannot dominate a short query.
+    import math
+    base = len(overlap) / math.sqrt(len(query_tokens) * len(exp_tokens))
+    # Mild recency boost: newer experiences get up to +10%.
+    age_rank = self._entries.index(exp) / max(1, len(self._entries))
+    return base * (1.0 + 0.1 * age_rank)
+
+  def retrieve(self,
+               query: str,
+               k: int = 3,
+               context_filter: Optional[dict] = None,
+               outcome_filter: Optional[str] = None) -> list[Experience]:
+    """Return the k most relevant experiences for a query.
+
+    Args:
+      query: free-text description of the current task/crash.
+      k: maximum number of experiences to return.
+      context_filter: only consider experiences whose context contains all of
+        these key/value pairs (e.g. {'project': 'libpng'}).
+      outcome_filter: optionally restrict to 'success' or 'failure'.
+    """
+    query_tokens = _tokens(query)
+    candidates = self._entries
+    if context_filter:
+      candidates = [
+          e for e in candidates
+          if all(e.context.get(kk) == vv for kk, vv in context_filter.items())
+      ]
+    if outcome_filter:
+      candidates = [e for e in candidates if e.outcome == outcome_filter]
+    scored = [(self._score(query_tokens, e), e) for e in candidates]
+    scored = [(s, e) for s, e in scored if s > 0]
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [e for _, e in scored[:k]]
+
+  def render_context(self, experiences: list[Experience]) -> str:
+    """Render experiences into a prompt-injectable block."""
+    if not experiences:
+      return ''
+    lines = ['<self_improvement_memory>',
+             'Prior improvement attempts relevant to this task. Use the '
+             'rationale and outcomes to avoid repeating failed approaches and '
+             'to reuse what worked.']
+    for i, exp in enumerate(experiences, 1):
+      lines.append(f'[experience {i}] outcome={exp.outcome}')
+      lines.append(f'  modification: {exp.modification}')
+      lines.append(f'  rationale: {exp.rationale}')
+      lines.append(f'  expected: {exp.expected_result}')
+      lines.append(f'  actual: {exp.actual_result}')
+      if exp.context:
+        ctx = ', '.join(f'{k}={v}' for k, v in exp.context.items())
+        lines.append(f'  context: {ctx}')
+    lines.append('</self_improvement_memory>')
+    return '\n'.join(lines)
+
+  # ------------------------------- stats --------------------------------
+
+  def __len__(self) -> int:
+    return len(self._entries)
+
+  def success_rate(self) -> float:
+    decided = [e for e in self._entries if e.outcome in ('success', 'failure')]
+    if not decided:
+      return 0.0
+    return sum(1 for e in decided if e.outcome == 'success') / len(decided)
