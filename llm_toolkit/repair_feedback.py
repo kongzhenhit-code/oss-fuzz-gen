@@ -64,6 +64,16 @@ _PID_PREFIX_RE = re.compile(r'^==\d+==\s*')
 # Ordered (category, pattern, guidance). The first matching category wins, so
 # more specific root causes are listed before the syntax catch-all.
 _CATEGORY_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    ('build_config_error',
+     re.compile(r'CMake Error|Could NOT find [A-Za-z0-9_+.-]+|'
+                r'could not find a package configuration file|'
+                r'configuration incomplete|ninja: build stopped|'
+                r'make(?:\[\d+\])?: \*\*\* .*Error \d+|configure: error:|'
+                r'not found in the pkg-config search path|'
+                r'No package .* found|command not found', re.I),
+     'Build script/config failure rather than a C/C++ error: fix the library '
+     'or package name in the build configuration, or reuse the project\'s '
+     'existing build flags; do not stub out the dependency.'),
     ('missing_include',
      re.compile(r"file not found|no such file or directory", re.I),
      'Fix the include path/name and only include headers that exist in the '

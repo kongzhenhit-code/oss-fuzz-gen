@@ -206,3 +206,31 @@ def test_hint_render_without_location() -> None:
 
 def test_feedback_render_empty_when_no_hints() -> None:
     assert RepairFeedback().render() == ''
+
+
+def test_cmake_error_is_build_config_error() -> None:
+    errors = [
+        "CMake Error at CMakeLists.txt:10 (find_package):",
+        "  Could NOT find ZLIB (missing: ZLIB_LIBRARY ZLIB_INCLUDE_DIR)",
+    ]
+    fb = analyze_errors(errors)
+    assert fb.categories() == ('build_config_error',)
+
+
+def test_pkg_config_error_is_build_config_error() -> None:
+    errors = [
+        "Package libfoo was not found in the pkg-config search path.",
+        "No package 'libfoo' found",
+    ]
+    assert analyze_errors(errors).categories() == ('build_config_error',)
+
+
+def test_make_and_ninja_failures_are_build_config_error() -> None:
+    assert analyze_errors(["make: *** [all] Error 2"]).categories() == ('build_config_error',)
+    assert analyze_errors(
+        ["ninja: build stopped: subcommand failed."]).categories() == ('build_config_error',)
+
+
+def test_build_config_error_does_not_shadow_missing_include() -> None:
+    errors = ["driver.c:1:10: fatal error: zlib.h: No such file or directory"]
+    assert analyze_errors(errors).categories() == ('missing_include',)
