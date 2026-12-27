@@ -17,6 +17,7 @@ Use it as a usual module locally, or as script in cloud builds.
 import logger
 from agent.one_prompt_prototyper import OnePromptPrototyper
 from experiment.workdir import WorkDirs
+from llm_toolkit import repair_feedback
 from llm_toolkit.prompt_builder import DefaultTemplateBuilder, JvmFixingBuilder
 from llm_toolkit.prompts import Prompt
 from results import AnalysisResult, BuildResult, Result
@@ -46,12 +47,16 @@ class OnePromptEnhancer(OnePromptPrototyper):
       builder = DefaultTemplateBuilder(self.llm)
       if last_result.semantic_result:
         error_desc, errors = last_result.semantic_result.get_error_info()
-        prompt = builder.build_fixer_prompt(benchmark,
-                                            last_result.fuzz_target_source,
-                                            error_desc,
-                                            errors,
-                                            context='',
-                                            instruction='')
+        # ReFuzzer-style feedback (opt-in via OFG_REPAIR_FEEDBACK=1): a
+        # compact, de-duplicated diagnostic summary goes into the fixer's
+        # instruction slot so the next revision targets root causes.
+        prompt = builder.build_fixer_prompt(
+            benchmark,
+            last_result.fuzz_target_source,
+            error_desc,
+            errors,
+            context='',
+            instruction=repair_feedback.maybe_repair_context(errors))
       else:
         prompt = builder.build_fixer_prompt(
             benchmark=benchmark,

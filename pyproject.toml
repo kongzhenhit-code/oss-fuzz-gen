@@ -52,6 +52,7 @@ py-modules = [
   "llm_toolkit.false_crash_reducer",
   "llm_toolkit.self_improvement_memory",
   "llm_toolkit.regression_guard",
+  "llm_toolkit.repair_feedback",
   "llm_toolkit.crash_rca",
   "llm_toolkit.code_fixer",
   "llm_toolkit.models",
