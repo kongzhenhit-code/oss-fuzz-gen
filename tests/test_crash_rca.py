@@ -450,3 +450,28 @@ def test_maybe_compact_ignores_other_flag_values(monkeypatch) -> None:
       ASAN_REPORT, COMPACT_DRIVER)
   assert crash_text == ASAN_REPORT
   assert driver_text == COMPACT_DRIVER
+
+
+def test_ercc04_flags_fuzzer_input_read_at_size() -> None:
+  source = (
+      'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+      '  return Data[Size];\n'
+      '}\n')
+  assert 'ARASH-ERCC-04' in _rules(source)
+
+
+def test_ercc04_flags_read_at_size_plus_offset() -> None:
+  source = (
+      'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+      '  return Data[Size + 1];\n'
+      '}\n')
+  assert 'ARASH-ERCC-04' in _rules(source)
+
+
+def test_ercc04_allows_last_valid_element_and_bounded_index() -> None:
+  source = (
+      'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+      '  if (Size == 0) return 0;\n'
+      '  return Data[Size - 1] + Data[0];\n'
+      '}\n')
+  assert 'ARASH-ERCC-04' not in _rules(source)

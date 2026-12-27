@@ -464,6 +464,8 @@ def check_driver(source: str) -> tuple[DriverFinding, ...]:
   * ``ARASH-ERCC-02`` allocation dereferenced without a NULL check.
   * ``ARASH-ERCC-03`` fuzzer-sized copy into a fixed buffer with no visible
     bound check.
+  * ``ARASH-ERCC-04`` fuzzer input buffer indexed at ``Size`` (one past the
+    last valid element).
 
   A driver that does none of these yields an empty tuple.
   """
@@ -510,6 +512,21 @@ def check_driver(source: str) -> tuple[DriverFinding, ...]:
             'ARASH-PRCC-02', lineno,
             f'fuzzer-owned input buffer `{param}` is written to; the input '
             'buffer is read-only (buffer-writability violation)'))
+
+  # --- read one element past the fuzzer input: Data[Size] ---
+  if len(params) >= 2:
+    data_param, size_param = params[0], params[1]
+    oob_re = re.compile(
+        rf'\b{re.escape(data_param)}\s*\[\s*{re.escape(size_param)}'
+        rf'\s*(?:\+\s*\d+\s*)?\]')
+    for idx, line in enumerate(code):
+      if not line.strip():
+        continue
+      if oob_re.search(line):
+        findings.append(DriverFinding(
+            'ARASH-ERCC-04', idx + 1,
+            f'`{data_param}[{size_param}]` reads past the end of the fuzzer '
+            'input buffer (valid indices are 0..Size-1)'))
 
   # --- double free / use-after-free tracking ---
   freed_at: dict[str, int] = {}
