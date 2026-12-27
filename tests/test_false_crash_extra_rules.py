@@ -70,3 +70,27 @@ def test_to_dict_contains_new_rule_id() -> None:
     d = r.to_dict()
     assert d["rule_id"] == "driver-calls-exit"
     assert d["verdict"] == DRIVER
+
+
+def test_driver_infinite_loop_timeout_is_annotated_not_dismissed() -> None:
+    reducer = FalseCrashReducer()
+    crash = "==9== ERROR: libFuzzer: timeout after 25 seconds"
+    source = "int LLVMFuzzerTestOneInput(const uint8_t *D, size_t S) {\n  while (1) {}\n}"
+    r = reducer.reduce(crash, source)
+    assert r.verdict == DRIVER
+    assert r.rule_id == "driver-infinite-loop"
+    assert r.confidence == 0.55
+    assert reducer.should_auto_dismiss(r) is False
+
+
+def test_timeout_without_driver_loop_stays_undetermined() -> None:
+    r = FalseCrashReducer().reduce(
+        "==9== ERROR: libFuzzer: timeout after 25 seconds",
+        "int LLVMFuzzerTestOneInput(const uint8_t *D, size_t S) { return 0; }")
+    assert r.verdict == UNDETERMINED
+
+
+def test_driver_loop_detected_for_for_semicolon_loop() -> None:
+    r = FalseCrashReducer().reduce("slow-unit: 12s", "for (;;) { step(); }")
+    assert r.verdict == DRIVER
+    assert r.rule_id == "driver-infinite-loop"

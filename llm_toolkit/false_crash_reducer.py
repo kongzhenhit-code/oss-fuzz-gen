@@ -118,6 +118,15 @@ _DEFAULT_RULES: tuple[ReductionRule, ...] = (
         confidence=0.9,
     ),
     ReductionRule(
+        rule_id='driver-infinite-loop',
+        crash_pattern=r'timeout after|slow-unit|timeout:|timed out',
+        driver_pattern=r'while\s*\(\s*(?:1|true)\s*\)|for\s*\(\s*;\s*;\s*\)',
+        reason='libFuzzer timeout with an unbounded loop (while(1)/for(;;)) in '
+               'the driver; likely a driver-side hang. Low confidence so the '
+               'LLM triager still checks for a genuine project-side hang.',
+        confidence=0.55,
+    ),
+    ReductionRule(
         rule_id='driver-unbounded-allocation',
         crash_pattern=r'allocation-size-too-big|out-of-memory|'
                       r'requested allocation size .* exceeds',
