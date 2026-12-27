@@ -24,7 +24,7 @@ def test_default_retrieval_unchanged_and_accepts_new_kwargs() -> None:
 
 def test_unknown_weighting_raises() -> None:
     with pytest.raises(ValueError):
-        _mem().retrieve("x", weighting="bm25")
+        _mem().retrieve("x", weighting="tfidf")
 
 
 def test_empty_memory_returns_empty_for_both_weightings() -> None:
@@ -126,3 +126,40 @@ def test_experience_dataclass_still_roundtrips() -> None:
     exp = Experience(modification="m", rationale="r", expected_result="e",
                      actual_result="a")
     assert Experience.from_dict(exp.to_dict()).modification == "m"
+
+
+def test_bm25_weighting_ranks_matching_experience_first() -> None:
+    mem = _mem()
+    rel = mem.record_attempt("libpng png read chunk bounds overflow", "asan",
+                             "crash fixed", "no crash", outcome="success")
+    mem.record_attempt("openssl x509 asn1 parser null deref", "asan",
+                       "crash fixed", "still crashes", outcome="failure")
+    msgs = mem.retrieve("libpng png chunk overflow", k=1, weighting="bm25")
+    assert msgs == [rel]
+
+
+def test_bm25_prefers_short_exact_match_over_long_padded_match() -> None:
+    mem = _mem()
+    short = mem.record_attempt("heap buffer overflow memcpy", "asan", "fixed",
+                               "ok", outcome="success")
+    mem.record_attempt(
+        "heap buffer overflow memcpy " + " ".join(f"filler{i}" for i in range(60)),
+        "asan", "fixed", "ok", outcome="success")
+    top = mem.retrieve("heap buffer overflow memcpy", k=1, weighting="bm25")
+    assert top == [short]
+
+
+def test_bm25_normalised_score_is_one_for_average_length_full_match() -> None:
+    mem = _mem()
+    a = mem.record_attempt("alpha beta", "r", "e", "a", outcome="success")
+    scores = [
+        mem._score({"alpha", "beta"}, a, weighting="bm25",
+                   exp_tokens={"alpha", "beta"}, avgdl=2.0)
+    ]
+    # length_norm = 1 for an average-length doc -> normalised score is 1.0
+    assert scores[0] == pytest.approx(1.0)
+
+
+def test_bm25_requires_idf_and_handles_empty_store() -> None:
+    mem = _mem()
+    assert mem.retrieve("anything", weighting="bm25") == []

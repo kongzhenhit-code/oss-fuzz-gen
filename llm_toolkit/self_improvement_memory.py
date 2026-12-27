@@ -188,7 +188,8 @@ class SelfImprovementMemory:
              exp: Experience,
              weighting: str = 'overlap',
              exp_tokens: Optional[set[str]] = None,
-             idf: Optional[dict[str, float]] = None) -> float:
+             idf: Optional[dict[str, float]] = None,
+             avgdl: Optional[float] = None) -> float:
     if not query_tokens:
       return 0.0
     if exp_tokens is None:
@@ -202,7 +203,22 @@ class SelfImprovementMemory:
     # two token-set sizes so a long experience cannot win by sheer volume, and
     # a single shared keyword cannot dominate a short query.
     import math
-    if weighting == 'idf':
+    if weighting == 'bm25':
+      # BM25-style weighting over token sets: IDF-weighted overlap divided by
+      # the standard document-length normalisation (1 - b + b * dl / avgdl),
+      # then divided by the query's IDF mass so scores stay comparable across
+      # queries. A full match on a shorter-than-average experience scores > 1;
+      # an average-length full match scores 1; long experiences are damped.
+      weights = idf if idf is not None else self._idf_map()
+      b = 0.75
+      if avgdl is None or avgdl <= 0:
+        lengths = [len(toks) for toks in self._token_cache().values()]
+        avgdl = (sum(lengths) / len(lengths)) if lengths else 1.0
+      length_norm = (1.0 - b) + b * (len(exp_tokens) / max(1.0, avgdl))
+      raw = sum(weights.get(t, 0.0) for t in overlap) / max(1e-12, length_norm)
+      query_mass = sum(weights.get(t, 0.0) for t in query_tokens)
+      base = raw / max(1e-12, query_mass)
+    elif weighting == 'idf':
       # IDF weighting: a token that appears in almost every experience (e.g.
       # "driver", "crash") carries little signal; a rare project/sanitizer
       # term carries a lot. Numerator is the summed IDF of shared tokens,
@@ -250,15 +266,16 @@ class SelfImprovementMemory:
       context_filter: only consider experiences whose context contains all of
         these key/value pairs (e.g. {'project': 'libpng'}).
       outcome_filter: optionally restrict to 'success' or 'failure'.
-      weighting: ``'overlap'`` (default, original regularized overlap) or
+      weighting: ``'overlap'`` (default, original regularized overlap),
         ``'idf'`` (inverse-document-frequency weighted, down-weights tokens
-        that are common across the whole memory store).
+        that are common across the whole memory store) or ``'bm25'`` (IDF
+        overlap with BM25 document-length normalisation, b=0.75).
       diversity: 0.0-1.0. When > 0, results are selected with maximal
         marginal relevance: each pick after the first is penalised by its
         token Jaccard similarity to already selected experiences, so near
         duplicate attempts do not crowd out the top-k (0.0 = pure relevance).
     """
-    if weighting not in ('overlap', 'idf'):
+    if weighting not in ('overlap', 'idf', 'bm25'):
       raise ValueError(f'unknown weighting: {weighting!r}')
     diversity = max(0.0, min(1.0, float(diversity or 0.0)))
     query_tokens = _tokens(query)
@@ -271,10 +288,14 @@ class SelfImprovementMemory:
     if outcome_filter:
       candidates = [e for e in candidates if e.outcome == outcome_filter]
     cache = self._token_cache()
-    idf = self._idf_map(cache) if weighting == 'idf' else None
+    idf = self._idf_map(cache) if weighting in ('idf', 'bm25') else None
+    avgdl = None
+    if weighting == 'bm25':
+      all_lengths = [len(toks) for toks in cache.values()]
+      avgdl = (sum(all_lengths) / len(all_lengths)) if all_lengths else 1.0
     scored = [
         (self._score(query_tokens, e, weighting=weighting,
-                     exp_tokens=cache.get(id(e)), idf=idf), e)
+                     exp_tokens=cache.get(id(e)), idf=idf, avgdl=avgdl), e)
         for e in candidates
     ]
     scored = [(s, e) for s, e in scored if s > 0]
