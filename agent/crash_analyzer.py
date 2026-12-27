@@ -24,6 +24,7 @@ from agent.base_agent import BaseAgent
 from experiment import evaluator as evaluator_lib
 from experiment import oss_fuzz_checkout
 from experiment.workdir import WorkDirs
+from llm_toolkit import crash_rca
 from llm_toolkit import false_crash_reducer
 from llm_toolkit import prompt_builder
 from llm_toolkit import self_improvement_memory
@@ -55,13 +56,22 @@ class CrashAnalyzer(BaseAgent):
     last_result = results[-1]
 
     if isinstance(last_result, RunResult):
+      # Optional Arash-style compaction (OFG_ARASH_RCA=1): tighter crash
+      # report + parameter-guided driver slice. No-op when the flag is unset.
+      crash_info = last_result.run_error
+      driver_code = last_result.fuzz_target_source
+      crash_func = last_result.crash_func or {}
+      driver_line = (crash_func.get('LLVMFuzzerTestOneInput')
+                     if isinstance(crash_func, dict) else None)
+      crash_info, driver_code = crash_rca.maybe_compact_prompt_inputs(
+          crash_info, driver_code, driver_line=driver_line)
       crash_analyzer_prompt_builder = \
         prompt_builder.CrashAnalyzerTemplateBuilder(
           model=self.llm,
           benchmark=last_result.benchmark)
       prompt = crash_analyzer_prompt_builder.build_crash_analyzer_prompt(
-          last_result.benchmark, last_result.fuzz_target_source,
-          last_result.run_error, last_result.crash_func)
+          last_result.benchmark, driver_code, crash_info,
+          last_result.crash_func)
       return prompt
 
     logger.error("Expected a RunResult object in results list",
