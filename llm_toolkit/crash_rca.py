@@ -466,6 +466,8 @@ def check_driver(source: str) -> tuple[DriverFinding, ...]:
     bound check.
   * ``ARASH-ERCC-04`` fuzzer input buffer indexed at ``Size`` (one past the
     last valid element).
+  * ``ARASH-ERCC-05`` fuzzer input indexed at ``Size - k`` with no visible
+    ``Size`` guard (underflows to a huge index when ``Size == 0``).
 
   A driver that does none of these yields an empty tuple.
   """
@@ -527,6 +529,28 @@ def check_driver(source: str) -> tuple[DriverFinding, ...]:
             'ARASH-ERCC-04', idx + 1,
             f'`{data_param}[{size_param}]` reads past the end of the fuzzer '
             'input buffer (valid indices are 0..Size-1)'))
+
+  # --- underflow: Data[Size - k] with no Size guard ---
+  if len(params) >= 2:
+    data_param, size_param = params[0], params[1]
+    minus_re = re.compile(
+        rf'\b{re.escape(data_param)}\s*\[\s*{re.escape(size_param)}'
+        rf'\s*-\s*[1-9]\d*\s*\]')
+    guard_re = re.compile(
+        rf'(?:\bif\s*\(\s*{re.escape(size_param)}\s*\)|'
+        rf'\b{re.escape(size_param)}\s*(?:==|!=|<=|>=|<|>)\s*\d+|'
+        rf'\b{re.escape(size_param)}\s*\?|'
+        rf'!\s*{re.escape(size_param)}\b)')
+    for idx, line in enumerate(code):
+      if not line.strip() or not minus_re.search(line):
+        continue
+      guarded = any(guard_re.search(code[j])
+                    for j in range(0, idx + 1))
+      if not guarded:
+        findings.append(DriverFinding(
+            'ARASH-ERCC-05', idx + 1,
+            f'`{data_param}[{size_param} - k]` is indexed without a '
+            f'{size_param} guard; when {size_param} == 0 the index underflows'))
 
   # --- double free / use-after-free tracking ---
   freed_at: dict[str, int] = {}

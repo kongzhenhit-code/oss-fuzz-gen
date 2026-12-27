@@ -475,3 +475,29 @@ def test_ercc04_allows_last_valid_element_and_bounded_index() -> None:
       '  return Data[Size - 1] + Data[0];\n'
       '}\n')
   assert 'ARASH-ERCC-04' not in _rules(source)
+
+
+def test_ercc05_flags_size_minus_one_without_guard() -> None:
+  source = (
+      'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+      '  return Data[Size - 1];\n'
+      '}\n')
+  assert 'ARASH-ERCC-05' in _rules(source)
+
+
+def test_ercc05_guarded_by_equality_check_is_clean() -> None:
+  source = (
+      'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+      '  if (Size == 0) return 0;\n'
+      '  return Data[Size - 1];\n'
+      '}\n')
+  assert 'ARASH-ERCC-05' not in _rules(source)
+
+
+def test_ercc05_guarded_by_truthy_check_is_clean() -> None:
+  source = (
+      'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+      '  if (Size) return Data[Size - 2];\n'
+      '  return 0;\n'
+      '}\n')
+  assert 'ARASH-ERCC-05' not in _rules(source)
