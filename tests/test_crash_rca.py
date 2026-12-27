@@ -501,3 +501,35 @@ def test_ercc05_guarded_by_truthy_check_is_clean() -> None:
       '  return 0;\n'
       '}\n')
   assert 'ARASH-ERCC-05' not in _rules(source)
+
+
+def test_ercc06_flags_strcpy_into_fixed_buffer() -> None:
+  source = (
+      'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+      '  char buf[16];\n'
+      '  strcpy(buf, (const char *)Data);\n'
+      '  return buf[0];\n'
+      '}\n')
+  assert 'ARASH-ERCC-06' in _rules(source)
+
+
+def test_ercc06_flags_sprintf_into_fixed_buffer() -> None:
+  source = (
+      'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+      '  char name[8];\n'
+      '  sprintf(name, "%s", (const char *)Data);\n'
+      '  return name[0];\n'
+      '}\n')
+  assert 'ARASH-ERCC-06' in _rules(source)
+
+
+def test_ercc06_ignores_snprintf_and_non_fixed_targets() -> None:
+  source = (
+      'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+      '  char buf[16];\n'
+      '  char *heap = malloc(64);\n'
+      '  snprintf(buf, sizeof(buf), "%s", (const char *)Data);\n'
+      '  strcpy(heap, (const char *)Data);\n'
+      '  return buf[0] + heap[0];\n'
+      '}\n')
+  assert 'ARASH-ERCC-06' not in _rules(source)

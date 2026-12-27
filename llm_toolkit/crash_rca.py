@@ -430,6 +430,8 @@ _COPY_CALL_RE = re.compile(
     r'\b(memcpy|memmove|memset|strncpy|strcpy)\s*\(\s*([A-Za-z_]\w*)\s*,\s*'
     r'([^,]+?)\s*,\s*([^;]+)\)')
 _INDEX_RE = re.compile(r'\b([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\]')
+_UNBOUNDED_COPY_RE = re.compile(
+    r'\b(strcpy|strcat|sprintf|vsprintf|gets)\s*\(\s*([A-Za-z_]\w*)\b')
 _ENTRY_SIGNATURE_RE = re.compile(
     r'LLVMFuzzerTestOneInput\s*\(([^)]*)\)')
 
@@ -468,6 +470,8 @@ def check_driver(source: str) -> tuple[DriverFinding, ...]:
     last valid element).
   * ``ARASH-ERCC-05`` fuzzer input indexed at ``Size - k`` with no visible
     ``Size`` guard (underflows to a huge index when ``Size == 0``).
+  * ``ARASH-ERCC-06`` unbounded string copy (``strcpy``/``strcat``/``sprintf``/
+    ``vsprintf``/``gets``) into a fixed buffer.
 
   A driver that does none of these yields an empty tuple.
   """
@@ -605,6 +609,13 @@ def check_driver(source: str) -> tuple[DriverFinding, ...]:
             f'{func} copies a fuzzer-controlled length into fixed buffer '
             f'`{target}` with no visible bound check'))
     declared_here = {m.group(2) for m in _FIXED_BUFFER_RE.finditer(line)}
+    for match in _UNBOUNDED_COPY_RE.finditer(line):
+      func, target = match.group(1), match.group(2)
+      if target in buffers and target not in declared_here:
+        findings.append(DriverFinding(
+            'ARASH-ERCC-06', lineno,
+            f'{func} writes an unbounded string into fixed buffer `{target}` '
+            f'({buffers[target][1]} bytes); its length is not checked'))
     for match in _INDEX_RE.finditer(line):
       name, index = match.group(1), int(match.group(2))
       if name in declared_here:
