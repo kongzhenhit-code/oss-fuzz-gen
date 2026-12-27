@@ -108,6 +108,26 @@ _DEFAULT_RULES: tuple[ReductionRule, ...] = (
                'issue rather than a security-relevant project bug.',
         confidence=0.7,
     ),
+    ReductionRule(
+        rule_id='driver-calls-exit',
+        crash_pattern=r'fuzz target exited',
+        driver_pattern=r'\b(exit|_exit|quick_exit)\s*\(',
+        reason='Generated driver calls exit()/_exit()/quick_exit(), which '
+               'terminates the libFuzzer process; this is a driver defect, '
+               'not a project crash.',
+        confidence=0.9,
+    ),
+    ReductionRule(
+        rule_id='driver-unbounded-allocation',
+        crash_pattern=r'allocation-size-too-big|out-of-memory|'
+                      r'requested allocation size .* exceeds',
+        driver_pattern=r'\b(malloc|calloc|realloc|new)\s*\(',
+        reason='Huge or OOM allocation after a driver-performed allocation; '
+               'likely a driver-controlled size with no bound. Low confidence '
+               'so the LLM triager still checks for a real project-side '
+               'integer overflow.',
+        confidence=0.6,
+    ),
 )
 
 
