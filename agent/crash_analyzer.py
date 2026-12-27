@@ -215,8 +215,18 @@ class CrashAnalyzer(BaseAgent):
     try:
       memory = self_improvement_memory.SelfImprovementMemory(path=path)
       query = f'{benchmark.project} {benchmark.function_signature}'
-      experiences = memory.retrieve(query, k=3,
-                                    context_filter={'project': benchmark.project})
+      # Optional retrieval tuning: OFG_SIM_WEIGHTING=idf turns on IDF
+      # weighting, OFG_SIM_DIVERSITY=0.3 adds MMR de-duplication. Both default
+      # to the original overlap ranking when unset.
+      weighting = ('idf' if os.environ.get('OFG_SIM_WEIGHTING', '').lower()
+                   == 'idf' else 'overlap')
+      try:
+        diversity = float(os.environ.get('OFG_SIM_DIVERSITY', '0') or 0)
+      except ValueError:
+        diversity = 0.0
+      experiences = memory.retrieve(
+          query, k=3, context_filter={'project': benchmark.project},
+          weighting=weighting, diversity=diversity)
       block = memory.render_context(experiences)
       if block:
         prompt.append(block)

@@ -159,10 +159,40 @@ class SelfImprovementMemory:
 
   # ------------------------------ retrieval -----------------------------
 
-  def _score(self, query_tokens: set[str], exp: Experience) -> float:
+  def _token_cache(self) -> dict[int, set[str]]:
+    """Tokenised searchable text for every stored experience."""
+    return {id(exp): _tokens(exp.searchable_text()) for exp in self._entries}
+
+  def _idf_map(self,
+               token_cache: Optional[dict[int, set[str]]] = None
+               ) -> dict[str, float]:
+    """Smoothed inverse document frequency for every token in the store.
+
+    ``idf(t) = log(1 + N / (1 + df(t)))`` over the whole memory store, so a
+    term present in every experience still contributes log 2 instead of zero.
+    """
+    import math
+    total = len(self._entries)
+    cache = token_cache if token_cache is not None else self._token_cache()
+    doc_freq: dict[str, int] = {}
+    for tokens in cache.values():
+      for token in tokens:
+        doc_freq[token] = doc_freq.get(token, 0) + 1
+    return {
+        token: math.log(1.0 + total / (1.0 + df))
+        for token, df in doc_freq.items()
+    }
+
+  def _score(self,
+             query_tokens: set[str],
+             exp: Experience,
+             weighting: str = 'overlap',
+             exp_tokens: Optional[set[str]] = None,
+             idf: Optional[dict[str, float]] = None) -> float:
     if not query_tokens:
       return 0.0
-    exp_tokens = _tokens(exp.searchable_text())
+    if exp_tokens is None:
+      exp_tokens = _tokens(exp.searchable_text())
     if not exp_tokens:
       return 0.0
     overlap = query_tokens & exp_tokens
@@ -172,16 +202,46 @@ class SelfImprovementMemory:
     # two token-set sizes so a long experience cannot win by sheer volume, and
     # a single shared keyword cannot dominate a short query.
     import math
-    base = len(overlap) / math.sqrt(len(query_tokens) * len(exp_tokens))
+    if weighting == 'idf':
+      # IDF weighting: a token that appears in almost every experience (e.g.
+      # "driver", "crash") carries little signal; a rare project/sanitizer
+      # term carries a lot. Numerator is the summed IDF of shared tokens,
+      # denominator the geometric mean of IDF mass on each side.
+      weights = idf if idf is not None else self._idf_map()
+
+      def mass(tokens: set[str]) -> float:
+        return sum(weights.get(t, 0.0) for t in tokens)
+      num = sum(weights.get(t, 0.0) for t in overlap)
+      den = math.sqrt(max(1e-12, mass(query_tokens) * mass(exp_tokens)))
+      base = num / den
+    else:
+      base = len(overlap) / math.sqrt(len(query_tokens) * len(exp_tokens))
     # Mild recency boost: newer experiences get up to +10%.
     age_rank = self._entries.index(exp) / max(1, len(self._entries))
     return base * (1.0 + 0.1 * age_rank)
+
+  def _max_similarity(self, exp_tokens: set[str],
+                      selected_tokens: list[set[str]]) -> float:
+    """Highest Jaccard token overlap between a candidate and already picked."""
+    if not selected_tokens:
+      return 0.0
+    best = 0.0
+    for other in selected_tokens:
+      union = exp_tokens | other
+      if not union:
+        continue
+      jaccard = len(exp_tokens & other) / len(union)
+      if jaccard > best:
+        best = jaccard
+    return best
 
   def retrieve(self,
                query: str,
                k: int = 3,
                context_filter: Optional[dict] = None,
-               outcome_filter: Optional[str] = None) -> list[Experience]:
+               outcome_filter: Optional[str] = None,
+               weighting: str = 'overlap',
+               diversity: float = 0.0) -> list[Experience]:
     """Return the k most relevant experiences for a query.
 
     Args:
@@ -190,7 +250,17 @@ class SelfImprovementMemory:
       context_filter: only consider experiences whose context contains all of
         these key/value pairs (e.g. {'project': 'libpng'}).
       outcome_filter: optionally restrict to 'success' or 'failure'.
+      weighting: ``'overlap'`` (default, original regularized overlap) or
+        ``'idf'`` (inverse-document-frequency weighted, down-weights tokens
+        that are common across the whole memory store).
+      diversity: 0.0-1.0. When > 0, results are selected with maximal
+        marginal relevance: each pick after the first is penalised by its
+        token Jaccard similarity to already selected experiences, so near
+        duplicate attempts do not crowd out the top-k (0.0 = pure relevance).
     """
+    if weighting not in ('overlap', 'idf'):
+      raise ValueError(f'unknown weighting: {weighting!r}')
+    diversity = max(0.0, min(1.0, float(diversity or 0.0)))
     query_tokens = _tokens(query)
     candidates = self._entries
     if context_filter:
@@ -200,10 +270,40 @@ class SelfImprovementMemory:
       ]
     if outcome_filter:
       candidates = [e for e in candidates if e.outcome == outcome_filter]
-    scored = [(self._score(query_tokens, e), e) for e in candidates]
+    cache = self._token_cache()
+    idf = self._idf_map(cache) if weighting == 'idf' else None
+    scored = [
+        (self._score(query_tokens, e, weighting=weighting,
+                     exp_tokens=cache.get(id(e)), idf=idf), e)
+        for e in candidates
+    ]
     scored = [(s, e) for s, e in scored if s > 0]
     scored.sort(key=lambda pair: pair[0], reverse=True)
-    return [e for _, e in scored[:k]]
+    if diversity <= 0.0 or len(scored) <= 1:
+      return [e for _, e in scored[:k]]
+
+    # Maximal marginal relevance selection (greedy).
+    remaining = list(scored)
+    selected: list[Experience] = []
+    selected_tokens: list[set[str]] = []
+    lam = 1.0 - diversity
+    while remaining and len(selected) < k:
+      if not selected:
+        best_index = 0
+      else:
+        best_index = 0
+        best_value = float('-inf')
+        for idx, (score, exp) in enumerate(remaining):
+          tokens = cache.get(id(exp)) or _tokens(exp.searchable_text())
+          value = lam * score - (1.0 - lam) * self._max_similarity(
+              tokens, selected_tokens)
+          if value > best_value:
+            best_value = value
+            best_index = idx
+      _, pick = remaining.pop(best_index)
+      selected.append(pick)
+      selected_tokens.append(cache.get(id(pick)) or _tokens(pick.searchable_text()))
+    return selected
 
   def render_context(self, experiences: list[Experience]) -> str:
     """Render experiences into a prompt-injectable block."""
