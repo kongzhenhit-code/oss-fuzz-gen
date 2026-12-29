@@ -137,6 +137,22 @@ _DEFAULT_RULES: tuple[ReductionRule, ...] = (
                'integer overflow.',
         confidence=0.6,
     ),
+    ReductionRule(
+        rule_id='driver-strlen-unterminated-input',
+        crash_pattern=r'(?:heap|stack|global)-buffer-overflow[\s\S]{0,2000}'
+                      r'(?:strlen|char_traits<char>::length)|'
+                      r'(?:strlen|char_traits<char>::length)[\s\S]{0,2000}'
+                      r'(?:heap|stack|global)-buffer-overflow',
+        driver_pattern=r'\bstrlen\s*\(\s*(?:\([^)]*\)\s*)?Data\b|'
+                       r'\bstd::string\s+[A-Za-z_]\w*\s*\(\s*'
+                       r'(?:\([^)]*\)\s*)?Data\s*\)',
+        reason='Overflow reported in strlen()/char_traits::length() while the '
+               'driver passes the unterminated libFuzzer input buffer Data to '
+               'strlen or a single-argument std::string without Size '
+               '(ARASH-ERCC-07); the over-read originates in the driver, not '
+               'the project.',
+        confidence=0.85,
+    ),
 )
 
 
