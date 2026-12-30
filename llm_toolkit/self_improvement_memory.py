@@ -41,6 +41,7 @@ Design principles
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -156,6 +157,120 @@ class SelfImprovementMemory:
     )
     self.record(exp)
     return exp
+
+  # --------------------- RRSI admission gate (opt-in) --------------------
+
+  def record_gated(self,
+                   experience: Experience,
+                   max_novelty_similarity: float = 0.9,
+                   min_rationale_chars: int = 10) -> tuple[Optional[Experience],
+                                                          str]:
+    """RRSI-style critic/pruner admission gate (arXiv:2609.24972).
+
+    Regularized RSI prunes proposals that are trivial, redundant or too
+    costly before they enter the self-improvement loop. This deterministic,
+    offline analogue guards the memory store itself:
+
+    * ``duplicate`` — an experience with the same modification and context
+      is already stored (exact match, checked oldest-first);
+    * ``trivial`` — modification empty or rationale shorter than
+      ``min_rationale_chars`` (no reusable signal);
+    * ``redundant`` — regularized token overlap with an existing experience
+      at or above ``max_novelty_similarity`` (near-duplicate edit).
+
+    On rejection nothing is written and the reason is returned for audit.
+    On admission this behaves exactly like :meth:`record`. Default callers
+    keep using :meth:`record` / :meth:`record_attempt` unchanged.
+    """
+    modification = (experience.modification or '').strip()
+    rationale = (experience.rationale or '').strip()
+    if not modification or len(rationale) < min_rationale_chars:
+      return None, 'trivial'
+    for existing in self._entries:
+      if (existing.modification == experience.modification
+          and existing.context == experience.context):
+        return None, 'duplicate'
+    if max_novelty_similarity < 1.0:
+      tokens = _tokens(experience.searchable_text())
+      if tokens:
+        for existing in self._entries:
+          # The same edit evaluated in a *different* context is new
+          # evidence, not redundancy (SIM is outcome- and context-aware).
+          if existing.context != experience.context:
+            continue
+          other = _tokens(existing.searchable_text())
+          if not other:
+            continue
+          import math
+          overlap = len(tokens & other) / math.sqrt(len(tokens) * len(other))
+          if overlap >= max_novelty_similarity:
+            return None, 'redundant'
+    self.record(experience)
+    return experience, 'accepted'
+
+  # ------------------- Dream-RSI offline replay (opt-in) ------------------
+
+  def replay_evaluate(self,
+                      queries: list[str],
+                      strategies: Optional[list[dict]] = None,
+                      k: int = 3) -> list[dict]:
+    """Dream-RSI-style offline replay of retrieval strategies (2609.14858).
+
+    Dream-RSI replays recorded history to evaluate exploration policies
+    before deploying them online. This offline, deterministic analogue
+    replays the stored experiences as queries and scores each candidate
+    retrieval strategy by how often it surfaces a *successful* experience
+    within the top-k (precision@k over queries that have any relevant hit).
+
+    Ground truth is relevance-only: an experience is relevant to a query
+    when their token sets intersect. Outcome labels are used for scoring,
+    never invented. Pure read-only evaluation — nothing is persisted and
+    no strategy is switched automatically.
+    """
+    if not self._entries or not queries:
+      return []
+    if strategies is None:
+      strategies = [
+          {'weighting': 'overlap'},
+          {'weighting': 'idf'},
+          {'weighting': 'bm25'},
+          {'weighting': 'bm25', 'diversity': 0.3},
+      ]
+    cache = self._token_cache()
+    report: list[dict] = []
+    for strategy in strategies:
+      weighting = strategy.get('weighting', 'overlap')
+      diversity = float(strategy.get('diversity', 0.0) or 0.0)
+      considered = 0
+      success_hits = 0
+      for query in queries:
+        query_tokens = _tokens(query)
+        if not query_tokens:
+          continue
+        relevant = [
+            e for e in self._entries
+            if query_tokens & (cache.get(id(e)) or set())
+        ]
+        if not relevant:
+          continue
+        considered += 1
+        picked = self.retrieve(query, k=k, weighting=weighting,
+                               diversity=diversity)
+        if any(e.outcome == 'success' for e in picked):
+          success_hits += 1
+      digest = hashlib.sha256(
+          json.dumps(strategy, sort_keys=True).encode('utf-8')).hexdigest()[:8]
+      report.append({
+          'strategy': dict(strategy),
+          'strategy_id': digest,
+          'queries_considered': considered,
+          'success_hits': success_hits,
+          'success_rate': (success_hits / considered) if considered else 0.0,
+      })
+    report.sort(key=lambda item: (-item['success_rate'],
+                                  -item['queries_considered'],
+                                  item['strategy_id']))
+    return report
 
   # ------------------------------ retrieval -----------------------------
 

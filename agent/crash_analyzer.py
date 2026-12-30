@@ -242,7 +242,7 @@ class CrashAnalyzer(BaseAgent):
       return
     try:
       memory = self_improvement_memory.SelfImprovementMemory(path=path)
-      memory.record_attempt(
+      experience = self_improvement_memory.Experience(
           modification=f'crash analysis trial {self.trial}',
           rationale=crash_result.insight or 'no insight',
           expected_result='identify whether the crash is a true project bug',
@@ -251,6 +251,16 @@ class CrashAnalyzer(BaseAgent):
           context={'project': benchmark.project,
                    'function': benchmark.function_signature},
           tags=['crash', 'triage'])
+      # Optional RRSI-style admission gate (arXiv:2609.24972): only when
+      # OFG_SIM_GATE=1 are duplicate / trivial / near-duplicate experiences
+      # pruned before entering the store. Default path is unchanged.
+      if os.environ.get('OFG_SIM_GATE', '').strip() == '1':
+        _, reason = memory.record_gated(experience)
+        if reason != 'accepted':
+          logger.info('SIM admission gate rejected experience: %s',
+                      reason, trial=self.trial)
+      else:
+        memory.record(experience)
     except (OSError, ValueError) as exc:
       logger.warning('SIM recording skipped: %s', exc, trial=self.trial)
 
