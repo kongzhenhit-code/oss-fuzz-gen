@@ -58,3 +58,48 @@ def test_augment_check_driver_merges_and_sorts_findings() -> None:
     rules = [f.rule_id for f in merged]
     assert 'ARASH-ERCC-06' in rules and RULE_ID in rules
     assert merged == tuple(sorted(merged, key=lambda f: (f.line, f.rule_id)))
+
+
+def test_strdup_and_copy_functions_on_fuzzer_input_are_flagged() -> None:
+    source = (
+        'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+        '  char *p = strdup((const char *)Data);\n'
+        '  char dst[16];\n'
+        '  strcpy(dst, (const char *)Data);\n'
+        '  if (strcmp((const char *)Data, "x") == 0) return 0;\n'
+        '  free(p);\n'
+        '  return 0;\n'
+        '}\n')
+    lines = [f.line for f in check_c_string_misuse(source)]
+    assert lines == [2, 4, 5]
+
+
+def test_string_view_single_arg_and_copy_init_are_flagged() -> None:
+    source = (
+        '#include <string_view>\n'
+        'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+        '  std::string_view sv((const char *)Data);\n'
+        '  std::string copy = (const char *)Data;\n'
+        '  return (int)sv.size() + (int)copy.size();\n'
+        '}\n')
+    assert [f.line for f in check_c_string_misuse(source)] == [3, 4]
+
+
+def test_length_aware_string_view_is_allowed() -> None:
+    source = (
+        'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+        '  std::string_view sv((const char *)Data, Size);\n'
+        '  return (int)sv.size();\n'
+        '}\n')
+    assert check_c_string_misuse(source) == ()
+
+
+def test_length_bounded_apis_are_not_flagged() -> None:
+    source = (
+        'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+        '  char dst[16];\n'
+        '  strncpy(dst, (const char *)Data, Size);\n'
+        '  if (strncmp((const char *)Data, "x", Size) == 0) return 0;\n'
+        '  return 0;\n'
+        '}\n')
+    assert check_c_string_misuse(source) == ()

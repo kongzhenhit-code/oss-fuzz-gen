@@ -4,8 +4,12 @@ LibFuzzer calls ``LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size)``
 where ``Data`` is an arbitrary byte buffer and is **not** NUL-terminated.
 LLM-generated drivers occasionally drop ``Size`` and treat ``Data`` as a C
 string: ``strlen((const char *)Data)`` or a single-argument
-``std::string((const char *)Data)``. The resulting read can run past the end
-of the buffer and produce a driver-side (false) heap-buffer-overflow.
+``std::string((const char *)Data)``. The same NUL-terminated assumption is
+made by ``strdup``, ``strcpy``/``strcat``/``stpcpy`` sources,
+``strcmp``/``strstr``/``strchr``/``strrchr``, single-argument
+``std::string_view`` construction and copy-initialisation from ``Data``. The
+resulting read can run past the end of the buffer and produce a driver-side
+(false) heap-buffer-overflow.
 
 This module adds rule ``ARASH-ERCC-07`` for that pattern and exposes
 :func:`augment_check_driver`, which returns the base
@@ -35,15 +39,24 @@ def check_c_string_misuse(source: str) -> tuple[crash_rca.DriverFinding, ...]:
   data_param = params[0]
   escaped_data = re.escape(data_param)
   code = [crash_rca._strip_comment(line) for line in source.splitlines()]
-  strlen_re = re.compile(
-      rf'\bstrlen\s*\(\s*(?:\([^)]*\)\s*)?{escaped_data}\b')
+  # C string APIs that scan until a NUL byte: first-argument reads, the
+  # source argument of copies, and either argument of comparisons/searches.
+  nul_api_re = re.compile(
+      rf'\b(?:strlen|strdup)\s*\(\s*(?:\([^)]*\)\s*)?{escaped_data}\b'
+      rf'|\b(?:strcpy|strcat|stpcpy)\s*\([^,;]+,\s*'
+      rf'(?:\([^)]*\)\s*)?{escaped_data}\b'
+      rf'|\b(?:strcmp|strstr|strchr|strrchr)\s*\([^;]*'
+      rf'(?:\([^)]*\)\s*)?{escaped_data}\b')
   std_string_call_re = re.compile(
-      r'\bstd::string\s+[A-Za-z_]\w*\s*\(([^;]*)\)')
+      r'\bstd::(?:string|string_view)\s+[A-Za-z_]\w*\s*\(([^;]*)\)')
+  std_string_init_re = re.compile(
+      rf'\bstd::(?:string|string_view)\s+[A-Za-z_]\w*\s*=\s*'
+      rf'(?:\([^)]*\)\s*)?{escaped_data}\b')
   findings: list[crash_rca.DriverFinding] = []
   for idx, line in enumerate(code):
     if not line.strip():
       continue
-    flagged = bool(strlen_re.search(line))
+    flagged = bool(nul_api_re.search(line) or std_string_init_re.search(line))
     if not flagged:
       for match in std_string_call_re.finditer(line):
         args = match.group(1)
