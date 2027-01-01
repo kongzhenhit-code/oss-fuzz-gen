@@ -153,6 +153,35 @@ _DEFAULT_RULES: tuple[ReductionRule, ...] = (
                'the project.',
         confidence=0.85,
     ),
+    ReductionRule(
+        rule_id='driver-nul-string-api-unterminated-input',
+        crash_pattern=r'(?:heap|stack|global)-buffer-overflow[\s\S]{0,2000}'
+                      r'(?:__interceptor_)?(?:strdup|strcmp|strstr|strchr|'
+                      r'strrchr|strcpy|strcat|stpcpy)\b|'
+                      r'(?:__interceptor_)?(?:strdup|strcmp|strstr|strchr|'
+                      r'strrchr|strcpy|strcat|stpcpy)\b[\s\S]{0,2000}'
+                      r'(?:heap|stack|global)-buffer-overflow|'
+                      r'(?:heap|stack|global)-buffer-overflow[\s\S]{0,2000}'
+                      r'char_traits<char>::length|'
+                      r'char_traits<char>::length[\s\S]{0,2000}'
+                      r'(?:heap|stack|global)-buffer-overflow',
+        driver_pattern=r'\bstrdup\s*\(\s*(?:\([^)]*\)\s*)?Data\b|'
+                       r'\b(?:strcpy|strcat|stpcpy)\s*\([^,;\n]+,\s*'
+                       r'(?:\([^)]*\)\s*)?Data\b|'
+                       r'\b(?:strcmp|strstr|strchr|strrchr)\s*\([^;\n]*'
+                       r'(?:\([^)]*\)\s*)?Data\b|'
+                       r'\bstd::string_view\s+[A-Za-z_]\w*\s*\(\s*'
+                       r'(?:\([^)]*\)\s*)?Data\s*\)|'
+                       r'\bstd::(?:string|string_view)\s+[A-Za-z_]\w*\s*=\s*'
+                       r'(?:\([^)]*\)\s*)?Data\b',
+        reason='Overflow reported in a NUL-terminated string API (strdup/'
+               'strcmp/strstr/strchr/strrchr/strcpy/strcat/stpcpy/'
+               'char_traits::length) while the driver passes the unterminated '
+               'libFuzzer input buffer Data to that API or to a single-'
+               'argument std::string/std::string_view; the over-read '
+               'originates in the driver, not the project (ARASH-ERCC-07).',
+        confidence=0.8,
+    ),
 )
 
 
