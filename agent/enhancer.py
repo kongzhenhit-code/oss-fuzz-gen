@@ -16,6 +16,7 @@ Use it as a usual module locally, or as script in cloud builds.
 """
 import logger
 from agent.prototyper import Prototyper
+from llm_toolkit import repair_feedback
 from llm_toolkit.prompt_builder import (CoverageEnhancerTemplateBuilder,
                                         CrashEnhancerTemplateBuilder,
                                         EnhancerTemplateBuilder,
@@ -60,8 +61,16 @@ class Enhancer(Prototyper):
       # TODO(dongge): Refine this logic.
       if last_result.semantic_result:
         error_desc, errors = last_result.semantic_result.get_error_info()
-        builder = EnhancerTemplateBuilder(self.llm, benchmark,
-                                          last_build_result, error_desc, errors)
+        # ReFuzzer-style feedback (opt-in via OFG_REPAIR_FEEDBACK=1), same
+        # hook as OnePromptEnhancer: root-cause hints go into the fixer's
+        # instruction slot; empty string keeps the prompt unchanged.
+        builder = EnhancerTemplateBuilder(
+            self.llm,
+            benchmark,
+            last_build_result,
+            error_desc,
+            errors,
+            instruction=repair_feedback.maybe_repair_context(errors))
       elif last_result.crash_result:
         crash_result = last_result.crash_result
         context_result = last_result.crash_context_result

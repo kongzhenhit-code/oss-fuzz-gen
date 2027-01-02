@@ -726,7 +726,8 @@ class EnhancerTemplateBuilder(PrototyperTemplateBuilder):
                errors: Optional[list[str]] = None,
                coverage_result: Optional[CoverageResult] = None,
                template_dir: str = DEFAULT_TEMPLATE_DIR,
-               initial: Any = None):
+               initial: Any = None,
+               instruction: str = ''):
     super().__init__(model, benchmark, template_dir, initial)
     # Load templates.
     self.priming_template_file = self._find_template(self.agent_templare_dir,
@@ -735,6 +736,9 @@ class EnhancerTemplateBuilder(PrototyperTemplateBuilder):
     self.error_desc = error_desc
     self.errors = errors
     self.coverage_result = coverage_result
+    # Optional repair guidance rendered into the fixer prompt's instruction
+    # slot (e.g. llm_toolkit.repair_feedback output). Empty by default.
+    self.instruction = instruction
 
   def build(self,
             example_pair: list[list[str]],
@@ -776,7 +780,7 @@ class EnhancerTemplateBuilder(PrototyperTemplateBuilder):
       errors = []
     problem = self._format_fixer_problem(self.build_result.fuzz_target_source,
                                          error_desc, errors, priming_weight, '',
-                                         '')
+                                         self.instruction)
     self._prepare_prompt(priming, problem)
     return self._prompt
 

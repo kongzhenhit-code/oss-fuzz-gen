@@ -108,6 +108,80 @@ _DEFAULT_RULES: tuple[ReductionRule, ...] = (
                'issue rather than a security-relevant project bug.',
         confidence=0.7,
     ),
+    ReductionRule(
+        rule_id='driver-calls-exit',
+        crash_pattern=r'fuzz target exited',
+        driver_pattern=r'\b(exit|_exit|quick_exit)\s*\(',
+        reason='Generated driver calls exit()/_exit()/quick_exit(), which '
+               'terminates the libFuzzer process; this is a driver defect, '
+               'not a project crash.',
+        confidence=0.9,
+    ),
+    ReductionRule(
+        rule_id='driver-infinite-loop',
+        crash_pattern=r'timeout after|slow-unit|timeout:|timed out',
+        driver_pattern=r'while\s*\(\s*(?:1|true)\s*\)|for\s*\(\s*;\s*;\s*\)',
+        reason='libFuzzer timeout with an unbounded loop (while(1)/for(;;)) in '
+               'the driver; likely a driver-side hang. Low confidence so the '
+               'LLM triager still checks for a genuine project-side hang.',
+        confidence=0.55,
+    ),
+    ReductionRule(
+        rule_id='driver-unbounded-allocation',
+        crash_pattern=r'allocation-size-too-big|out-of-memory|'
+                      r'requested allocation size .* exceeds',
+        driver_pattern=r'\b(malloc|calloc|realloc|new)\s*\(',
+        reason='Huge or OOM allocation after a driver-performed allocation; '
+               'likely a driver-controlled size with no bound. Low confidence '
+               'so the LLM triager still checks for a real project-side '
+               'integer overflow.',
+        confidence=0.6,
+    ),
+    ReductionRule(
+        rule_id='driver-strlen-unterminated-input',
+        crash_pattern=r'(?:heap|stack|global)-buffer-overflow[\s\S]{0,2000}'
+                      r'(?:strlen|char_traits<char>::length)|'
+                      r'(?:strlen|char_traits<char>::length)[\s\S]{0,2000}'
+                      r'(?:heap|stack|global)-buffer-overflow',
+        driver_pattern=r'\bstrlen\s*\(\s*(?:\([^)]*\)\s*)?Data\b|'
+                       r'\bstd::string\s+[A-Za-z_]\w*\s*\(\s*'
+                       r'(?:\([^)]*\)\s*)?Data\s*\)',
+        reason='Overflow reported in strlen()/char_traits::length() while the '
+               'driver passes the unterminated libFuzzer input buffer Data to '
+               'strlen or a single-argument std::string without Size '
+               '(ARASH-ERCC-07); the over-read originates in the driver, not '
+               'the project.',
+        confidence=0.85,
+    ),
+    ReductionRule(
+        rule_id='driver-nul-string-api-unterminated-input',
+        crash_pattern=r'(?:heap|stack|global)-buffer-overflow[\s\S]{0,2000}'
+                      r'(?:__interceptor_)?(?:strdup|strcmp|strstr|strchr|'
+                      r'strrchr|strcpy|strcat|stpcpy)\b|'
+                      r'(?:__interceptor_)?(?:strdup|strcmp|strstr|strchr|'
+                      r'strrchr|strcpy|strcat|stpcpy)\b[\s\S]{0,2000}'
+                      r'(?:heap|stack|global)-buffer-overflow|'
+                      r'(?:heap|stack|global)-buffer-overflow[\s\S]{0,2000}'
+                      r'char_traits<char>::length|'
+                      r'char_traits<char>::length[\s\S]{0,2000}'
+                      r'(?:heap|stack|global)-buffer-overflow',
+        driver_pattern=r'\bstrdup\s*\(\s*(?:\([^)]*\)\s*)?Data\b|'
+                       r'\b(?:strcpy|strcat|stpcpy)\s*\([^,;\n]+,\s*'
+                       r'(?:\([^)]*\)\s*)?Data\b|'
+                       r'\b(?:strcmp|strstr|strchr|strrchr)\s*\([^;\n]*'
+                       r'(?:\([^)]*\)\s*)?Data\b|'
+                       r'\bstd::string_view\s+[A-Za-z_]\w*\s*\(\s*'
+                       r'(?:\([^)]*\)\s*)?Data\s*\)|'
+                       r'\bstd::(?:string|string_view)\s+[A-Za-z_]\w*\s*=\s*'
+                       r'(?:\([^)]*\)\s*)?Data\b',
+        reason='Overflow reported in a NUL-terminated string API (strdup/'
+               'strcmp/strstr/strchr/strrchr/strcpy/strcat/stpcpy/'
+               'char_traits::length) while the driver passes the unterminated '
+               'libFuzzer input buffer Data to that API or to a single-'
+               'argument std::string/std::string_view; the over-read '
+               'originates in the driver, not the project (ARASH-ERCC-07).',
+        confidence=0.8,
+    ),
 )
 
 
