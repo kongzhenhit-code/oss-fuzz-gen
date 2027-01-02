@@ -103,3 +103,46 @@ def test_length_bounded_apis_are_not_flagged() -> None:
         '  return 0;\n'
         '}\n')
     assert check_c_string_misuse(source) == ()
+
+
+def test_printf_family_percent_s_with_fuzzer_input_is_flagged() -> None:
+    source = (
+        '#include <stdio.h>\n'
+        'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+        '  printf("%s", (const char *)Data);\n'
+        '  fprintf(stderr, "val=%.10s\\n", (const char *)Data);\n'
+        '  char buf[64];\n'
+        '  snprintf(buf, sizeof(buf), "%d", (int)Size);\n'
+        '  return buf[0];\n'
+        '}\n')
+    assert [f.line for f in check_c_string_misuse(source)] == [3, 4]
+
+
+def test_puts_and_fputs_on_fuzzer_input_are_flagged() -> None:
+    source = (
+        'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+        '  puts((const char *)Data);\n'
+        '  fputs((const char *)Data, stdout);\n'
+        '  return 0;\n'
+        '}\n')
+    assert [f.line for f in check_c_string_misuse(source)] == [2, 3]
+
+
+def test_precision_bounded_percent_s_and_escaped_percent_are_allowed() -> None:
+    source = (
+        'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+        '  printf("%.*s", (int)Size, (const char *)Data);\n'
+        '  printf("100%%s done");\n'
+        '  return 0;\n'
+        '}\n')
+    assert check_c_string_misuse(source) == ()
+
+
+def test_percent_s_on_other_argument_is_not_flagged() -> None:
+    source = (
+        'int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {\n'
+        '  const char *label = "ok";\n'
+        '  printf("%s", label);\n'
+        '  return 0;\n'
+        '}\n')
+    assert check_c_string_misuse(source) == ()
